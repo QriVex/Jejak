@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Penjejak Checkpoint</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6f5;--card:#fff;--fg:#14211c;--dim:#5d6b65;--acc:#0b7a53}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#101614;--card:#1a2320;--fg:#e8f0ec;--dim:#9caca5;--acc:#2fbf8a}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom))}
+main{max-width:480px;margin:auto}
+h1{font-size:1.3rem;margin:0 0 12px}
+.card{background:var(--card);border-radius:12px;padding:12px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.grid b{display:block;font-size:1.5rem}
+small,#status{color:var(--dim)}
+button{font:inherit;padding:12px;border:0;border-radius:10px;background:var(--acc);color:var(--card);font-weight:600}
+button.alt{background:var(--card);color:var(--fg)}
+canvas{width:100%;aspect-ratio:1;display:block}
+li{margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Penjejak Checkpoint</h1>
+<p id="status">Tekan Mula untuk baca pergerakan.</p>
+<div class="card grid">
+<div><small>Jarak</small><b id="dist">0 m</b></div>
+<div><small>Kelajuan</small><b id="speed">0 km/j</b></div>
+<div><small>Masa</small><b id="time">00:00</b></div>
+<div><small>Ketepatan GPS</small><b id="acc">–</b></div>
+</div>
+<div class="grid">
+<button id="start">Mula</button>
+<button id="mark">+ Checkpoint</button>
+</div>
+<div class="card" style="margin-top:12px"><canvas id="map" width="600" height="600"></canvas><small>Garisan = laluan, bulatan = checkpoint (utara di atas)</small></div>
+<div class="card"><b>Checkpoint</b><ol id="list"></ol></div>
+<button class="alt" id="reset">Padam semua</button>
+</main>
+<script>
+const $=id=>document.getElementById(id), RADIUS=20;
+let s={path:[],cps:[],dist:0,secs:0};
+try{s=Object.assign(s,JSON.parse(localStorage.getItem('jejak')))}catch(e){}
+let watch=null,timer=null,pos=null,last=null,lock=null,armed=false;
+const save=()=>{try{localStorage.setItem('jejak',JSON.stringify(s))}catch(e){}};
+function meter(a,b){
+  const r=Math.PI/180,x=(b[1]-a[1])*r*Math.cos((a[0]+b[0])/2*r),y=(b[0]-a[0])*r;
+  return Math.hypot(x,y)*6371000;
+}
+function onPos(p){
+  const c=p.coords,now=[c.latitude,c.longitude];
+  pos=now;
+  $('acc').textContent='±'+Math.round(c.accuracy)+' m';
+  if(c.accuracy>40){$('status').textContent='Isyarat GPS lemah, cuba di kawasan terbuka.';return}
+  $('status').textContent='Sedang menjejak…';
+  $('speed').textContent=((c.speed||0)*3.6).toFixed(1)+' km/j';
+  const d=last?meter(last,now):0;
+  if(!last||d>=5){s.dist+=d;s.path.push(now);last=now}
+  s.cps.forEach(cp=>{
+    const j=meter(cp.p,now);
+    if(j<=RADIUS&&!cp.inside){
+      cp.inside=true;cp.hits.push(new Date().toLocaleTimeString('ms-MY'));
+      navigator.vibrate&&navigator.vibrate([200,100,200]);
+      $('status').textContent='Sampai: '+cp.name;
+    }else if(j>RADIUS+10)cp.inside=false;
+  });
+  save();draw();
+}
+function draw(){
+  $('dist').textContent=s.dist<1000?Math.round(s.dist)+' m':(s.dist/1000).toFixed(2)+' km';
+  $('time').textContent=String(Math.floor(s.secs/60)).padStart(2,'0')+':'+String(s.secs%60).padStart(2,'0');
+  $('list').replaceChildren(...s.cps.map(cp=>{
+    const li=document.createElement('li');
+    li.textContent=cp.name+(cp.hits.length?' (dilawati semula: '+cp.hits.join(', ')+')':'');
+    return li;
+  }));
+  const g=$('map').getContext('2d');g.clearRect(0,0,600,600);
+  const all=s.path.concat(s.cps.map(c=>c.p));if(!all.length)return;
+  const k=Math.cos(all[0][0]*Math.PI/180),xs=all.map(p=>p[1]*k),ys=all.map(p=>p[0]);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const sc=520/Math.max(x1-x0,y1-y0,0.0005);
+  const xy=p=>[300+(p[1]*k-(x0+x1)/2)*sc,300-(p[0]-(y0+y1)/2)*sc];
+  g.strokeStyle='#2fbf8a';g.lineWidth=6;g.beginPath();s.path.forEach(p=>g.lineTo(...xy(p)));g.stroke();
+  g.font='bold 26px system-ui';
+  s.cps.forEach((c,i)=>{const[x,y]=xy(c.p);g.fillStyle='#e8842c';g.beginPath();g.arc(x,y,16,0,7);g.fill();g.fillStyle='#fff';g.textAlign='center';g.fillText(i+1,x,y+9)});
+  if(pos){g.fillStyle='#2f6fe0';g.beginPath();g.arc(...xy(pos),10,0,7);g.fill()}
+}
+function stop(){
+  navigator.geolocation.clearWatch(watch);clearInterval(timer);watch=null;last=null;pos=null;
+  lock&&lock.release();lock=null;$('start').textContent='Mula';$('speed').textContent='0 km/j';
+}
+$('start').onclick=async()=>{
+  if(watch!==null){stop();$('status').textContent='Dihentikan.';draw();return}
+  if(!navigator.geolocation){$('status').textContent='Peranti ini tidak menyokong GPS.';return}
+  $('start').textContent='Henti';$('status').textContent='Mencari GPS…';
+  watch=navigator.geolocation.watchPosition(onPos,e=>{stop();$('status').textContent=e.code===1?'Akses lokasi ditolak. Benarkan lokasi dalam tetapan pelayar.':'Lokasi tidak dapat dibaca. Tekan Mula semula.'},{enableHighAccuracy:true,maximumAge:0});
+  timer=setInterval(()=>{s.secs++;draw()},1000);
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+};
+$('mark').onclick=()=>{
+  if(!pos){$('status').textContent='Tekan Mula dan tunggu GPS dahulu.';return}
+  const n='Checkpoint '+(s.cps.length+1);
+  s.cps.push({name:n,p:pos,inside:true,hits:[]});save();draw();
+  $('status').textContent=n+' disimpan.';
+};
+$('reset').onclick=()=>{
+  if(!armed){armed=true;$('reset').textContent='Tekan sekali lagi untuk padam';setTimeout(()=>{armed=false;$('reset').textContent='Padam semua'},3000);return}
+  if(watch!==null)stop();
+  s={path:[],cps:[],dist:0,secs:0};save();draw();armed=false;$('reset').textContent='Padam semua';
+};
+draw();
+</script>
+</body>
+</html>
